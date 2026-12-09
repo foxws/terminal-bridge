@@ -15,3 +15,5 @@ The release binaries and the image include the Go modules in [go.mod](go.mod). E
 
 | Module | License |
 | --- | --- |
+| [golang.org/x/crypto](https://pkg.go.dev/golang.org/x/crypto) | BSD-3-Clause |
+| [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys) | BSD-3-Clause |
