@@ -12,6 +12,7 @@ The contract (the token, the frames and the callback) is in the `terminal-contra
 - `internal/session`: the SSH connection and its PTY, copying between it and the WebSocket, resizing, and the timeouts.
 - `internal/callback`: reports the end of a session to Laravel, signed, with retries.
 - `deploy/terminal-bridge.container`: the Quadlet unit Pods and laravel-terminal start from.
+- `stubs/devcontainer`: the development container, copied to `.devcontainer/` (ignored) to use it.
 - `Containerfile`: the image, a static binary on a minimal base, as a non-root user.
 
 ## Configuration

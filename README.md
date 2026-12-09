@@ -8,7 +8,13 @@ Laravel authorizes the user, logs the session and signs a short-lived, single-us
 
 ## Development
 
-Open the repository in its development container (`.devcontainer/`), which has Go, golangci-lint and gh. Then:
+The [development container](stubs/devcontainer) has Go, golangci-lint and gh. Copy it to `.devcontainer/`, which Git ignores, so you can uncomment the mounts you want without committing them, and open the repository in it:
+
+```bash
+cp -r stubs/devcontainer .devcontainer
+```
+
+Then:
 
 ```bash
 go test -race ./...

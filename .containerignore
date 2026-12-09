@@ -1,0 +1,7 @@
+# The image only needs the Go sources: keep the rest out of the build context.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+**/*_test.go
