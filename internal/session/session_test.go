@@ -11,22 +11,24 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/foxws/terminal-bridge/internal/sshtest"
 )
 
 type fixture struct {
 	t      *testing.T
-	server *sshServer
+	server *sshtest.Server
 	opts   Options
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 
-	client := newKey(t)
+	client := sshtest.NewKey(t)
 
 	return &fixture{
 		t:      t,
-		server: startServer(t, client.PublicKey()),
+		server: sshtest.Start(t, client.PublicKey()),
 		opts:   Options{Signer: client, ConnectTimeout: 5 * time.Second},
 	}
 }
@@ -34,7 +36,7 @@ func newFixture(t *testing.T) *fixture {
 func (f *fixture) dial(size Size, command ...string) *Session {
 	f.t.Helper()
 
-	s, err := Dial(context.Background(), f.opts, f.server.target(f.t, command...), size)
+	s, err := Dial(context.Background(), f.opts, f.server.Target(f.t, command...), size)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -88,26 +90,26 @@ func TestShell(t *testing.T) {
 	f := newFixture(t)
 	s := f.dial(Size{Cols: 100, Rows: 30})
 
-	if got := f.server.ptyRequests(); len(got) != 1 || got[0] != (ptyRequest{Term: "xterm-256color", Size: Size{Cols: 100, Rows: 30}}) {
+	if got := f.server.PtyRequests(); len(got) != 1 || got[0] != (sshtest.PtyRequest{Term: "xterm-256color", Size: sshtest.Size{Cols: 100, Rows: 30}}) {
 		t.Fatalf("pty requests: %+v", got)
 	}
 
-	out := &output{}
+	out := &sshtest.Output{}
 	done := run(context.Background(), s, out, time.Minute, time.Minute)
 
 	if _, err := s.Write([]byte("hello\n")); err != nil {
 		t.Fatal(err)
 	}
 
-	out.waitFor(t, "hello\r\n")
+	out.WaitFor(t, "hello\r\n")
 
 	if err := s.Resize(Size{Cols: 120, Rows: 40}); err != nil {
 		t.Fatal(err)
 	}
 
 	select {
-	case got := <-f.server.resizes:
-		if got != (Size{Cols: 120, Rows: 40}) {
+	case got := <-f.server.Resizes:
+		if got != (sshtest.Size{Cols: 120, Rows: 40}) {
 			t.Fatalf("resized to %+v", got)
 		}
 	case <-time.After(5 * time.Second):
@@ -130,7 +132,7 @@ func TestDefaultSize(t *testing.T) {
 	f := newFixture(t)
 	f.dial(Size{})
 
-	if got := f.server.ptyRequests(); len(got) != 1 || got[0].Size != DefaultSize {
+	if got := f.server.PtyRequests(); len(got) != 1 || got[0].Size != (sshtest.Size{Cols: DefaultSize.Cols, Rows: DefaultSize.Rows}) {
 		t.Fatalf("pty requests: %+v", got)
 	}
 }
@@ -187,7 +189,7 @@ func TestRunsCommand(t *testing.T) {
 					f.server.Shell = shell
 					s := f.dial(DefaultSize, tt.command...)
 
-					out := &output{}
+					out := &sshtest.Output{}
 					r := wait(t, run(context.Background(), s, out, time.Minute, time.Minute))
 
 					expect(t, r, Exited, ptr(tt.code))
@@ -203,8 +205,8 @@ func TestRunsCommand(t *testing.T) {
 
 func TestRefusesWrongHostKey(t *testing.T) {
 	f := newFixture(t)
-	target := f.server.target(t)
-	target.HostKey = authorizedKey(newKey(t).PublicKey())
+	target := f.server.Target(t)
+	target.HostKey = sshtest.AuthorizedKey(sshtest.NewKey(t).PublicKey())
 
 	if _, err := Dial(context.Background(), f.opts, target, DefaultSize); !errors.Is(err, ErrHostKey) {
 		t.Fatalf("got %v, want ErrHostKey", err)
@@ -213,7 +215,7 @@ func TestRefusesWrongHostKey(t *testing.T) {
 
 func TestRefusesUnparsableHostKey(t *testing.T) {
 	f := newFixture(t)
-	target := f.server.target(t)
+	target := f.server.Target(t)
 	target.HostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample"
 
 	if _, err := Dial(context.Background(), f.opts, target, DefaultSize); !errors.Is(err, ErrHostKey) {
@@ -223,9 +225,9 @@ func TestRefusesUnparsableHostKey(t *testing.T) {
 
 func TestRefusedByServer(t *testing.T) {
 	f := newFixture(t)
-	f.opts.Signer = newKey(t)
+	f.opts.Signer = sshtest.NewKey(t)
 
-	if _, err := Dial(context.Background(), f.opts, f.server.target(t), DefaultSize); err == nil {
+	if _, err := Dial(context.Background(), f.opts, f.server.Target(t), DefaultSize); err == nil {
 		t.Fatal("signed in with an unknown key")
 	}
 }
@@ -251,7 +253,7 @@ func TestConnectTimeout(t *testing.T) {
 
 	f := newFixture(t)
 	f.opts.ConnectTimeout = 200 * time.Millisecond
-	target := f.server.target(t)
+	target := f.server.Target(t)
 	target.Port = l.Addr().(*net.TCPAddr).Port
 
 	start := time.Now()
@@ -270,7 +272,7 @@ func TestIdleTimeout(t *testing.T) {
 	s := f.dial(DefaultSize)
 
 	start := time.Now()
-	r := wait(t, run(context.Background(), s, &output{}, 200*time.Millisecond, time.Minute))
+	r := wait(t, run(context.Background(), s, &sshtest.Output{}, 200*time.Millisecond, time.Minute))
 
 	expect(t, r, IdleTimeout, nil)
 
@@ -286,7 +288,7 @@ func TestActivityKeepsSessionOpen(t *testing.T) {
 	const idle = 300 * time.Millisecond
 
 	start := time.Now()
-	done := run(context.Background(), s, &output{}, idle, time.Minute)
+	done := run(context.Background(), s, &sshtest.Output{}, idle, time.Minute)
 
 	for range 6 {
 		time.Sleep(100 * time.Millisecond)
@@ -307,7 +309,7 @@ func TestMaxDuration(t *testing.T) {
 	f := newFixture(t)
 	s := f.dial(DefaultSize)
 
-	expect(t, wait(t, run(context.Background(), s, &output{}, time.Minute, 200*time.Millisecond)), MaxDuration, nil)
+	expect(t, wait(t, run(context.Background(), s, &sshtest.Output{}, time.Minute, 200*time.Millisecond)), MaxDuration, nil)
 }
 
 func TestDisconnected(t *testing.T) {
@@ -315,7 +317,7 @@ func TestDisconnected(t *testing.T) {
 	s := f.dial(DefaultSize)
 
 	ctx, cancel := context.WithCancelCause(context.Background())
-	done := run(ctx, s, &output{}, time.Minute, time.Minute)
+	done := run(ctx, s, &sshtest.Output{}, time.Minute, time.Minute)
 
 	cancel(ErrDisconnected)
 
@@ -329,7 +331,7 @@ func TestCancelledOtherwise(t *testing.T) {
 	shutdown := errors.New("shutting down")
 
 	ctx, cancel := context.WithCancelCause(context.Background())
-	done := run(ctx, s, &output{}, time.Minute, time.Minute)
+	done := run(ctx, s, &sshtest.Output{}, time.Minute, time.Minute)
 
 	cancel(shutdown)
 
@@ -362,7 +364,7 @@ func TestClosesConnection(t *testing.T) {
 	f := newFixture(t)
 	s := f.dial(DefaultSize)
 
-	expect(t, wait(t, run(context.Background(), s, &output{}, time.Minute, 50*time.Millisecond)), MaxDuration, nil)
+	expect(t, wait(t, run(context.Background(), s, &sshtest.Output{}, time.Minute, 50*time.Millisecond)), MaxDuration, nil)
 
 	if _, err := s.Write([]byte("x\n")); err == nil {
 		t.Fatal("wrote to a closed session")
