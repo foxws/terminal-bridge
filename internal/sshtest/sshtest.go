@@ -1,4 +1,8 @@
-package session
+// Package sshtest runs an SSH server in a test's process, for the session and
+// server tests. Its shell echoes each line back and exits with N on "exit N".
+// A command runs with the server's Shell and -c, as sshd runs it with the
+// user's login shell.
+package sshtest
 
 import (
 	"bufio"
@@ -20,25 +24,33 @@ import (
 	"github.com/foxws/terminal-bridge/internal/token"
 )
 
-// sshServer is an SSH server in the test's process. Its shell echoes each
-// line back and exits with N on "exit N". A command runs with the shell
-// named in Shell, as sshd runs it with the user's login shell.
-type sshServer struct {
-	Addr    string
-	HostKey ssh.PublicKey
-	Shell   string
-
-	mu      sync.Mutex
-	ptys    []ptyRequest
-	resizes chan Size
+// Size is a terminal's size, as the client asked for it.
+type Size struct {
+	Cols int
+	Rows int
 }
 
-type ptyRequest struct {
+// PtyRequest is a pty-req the server received.
+type PtyRequest struct {
 	Term string
 	Size Size
 }
 
-func newKey(t *testing.T) ssh.Signer {
+// Server is an SSH server in the test's process.
+type Server struct {
+	Addr    string
+	HostKey ssh.PublicKey
+	// Shell runs commands, "sh" unless the test sets another.
+	Shell string
+	// Resizes receives each window-change.
+	Resizes chan Size
+
+	mu   sync.Mutex
+	ptys []PtyRequest
+}
+
+// NewKey generates an ed25519 key.
+func NewKey(t testing.TB) ssh.Signer {
 	t.Helper()
 
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -54,15 +66,16 @@ func newKey(t *testing.T) ssh.Signer {
 	return signer
 }
 
-func authorizedKey(k ssh.PublicKey) string {
+// AuthorizedKey is the key in authorized_keys format, as a token carries it.
+func AuthorizedKey(k ssh.PublicKey) string {
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k)))
 }
 
-// startServer accepts the client key and runs until the test ends.
-func startServer(t *testing.T, client ssh.PublicKey) *sshServer {
+// Start starts a Server that accepts the client key, until the test ends.
+func Start(t testing.TB, client ssh.PublicKey) *Server {
 	t.Helper()
 
-	host := newKey(t)
+	host := NewKey(t)
 
 	config := &ssh.ServerConfig{
 		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
@@ -82,7 +95,7 @@ func startServer(t *testing.T, client ssh.PublicKey) *sshServer {
 
 	t.Cleanup(func() { _ = l.Close() })
 
-	s := &sshServer{Addr: l.Addr().String(), HostKey: host.PublicKey(), Shell: "sh", resizes: make(chan Size, 8)}
+	s := &Server{Addr: l.Addr().String(), HostKey: host.PublicKey(), Shell: "sh", Resizes: make(chan Size, 8)}
 
 	go func() {
 		for {
@@ -98,7 +111,8 @@ func startServer(t *testing.T, client ssh.PublicKey) *sshServer {
 	return s
 }
 
-func (s *sshServer) target(t *testing.T, command ...string) token.Target {
+// Target is a token target for the server, as user pods.
+func (s *Server) Target(t testing.TB, command ...string) token.Target {
 	t.Helper()
 
 	host, p, err := net.SplitHostPort(s.Addr)
@@ -108,17 +122,18 @@ func (s *sshServer) target(t *testing.T, command ...string) token.Target {
 
 	port, _ := strconv.Atoi(p)
 
-	return token.Target{Host: host, Port: port, User: "pods", HostKey: authorizedKey(s.HostKey), Command: command}
+	return token.Target{Host: host, Port: port, User: "pods", HostKey: AuthorizedKey(s.HostKey), Command: command}
 }
 
-func (s *sshServer) ptyRequests() []ptyRequest {
+// PtyRequests are the pty-reqs received so far.
+func (s *Server) PtyRequests() []PtyRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return append([]ptyRequest(nil), s.ptys...)
+	return append([]PtyRequest(nil), s.ptys...)
 }
 
-func (s *sshServer) serve(conn net.Conn, config *ssh.ServerConfig) {
+func (s *Server) serve(conn net.Conn, config *ssh.ServerConfig) {
 	sc, chans, reqs, err := ssh.NewServerConn(conn, config)
 	if err != nil {
 		_ = conn.Close()
@@ -145,7 +160,7 @@ func (s *sshServer) serve(conn net.Conn, config *ssh.ServerConfig) {
 	}
 }
 
-func (s *sshServer) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
+func (s *Server) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
 	defer func() { _ = ch.Close() }()
 
 	for req := range reqs {
@@ -163,7 +178,7 @@ func (s *sshServer) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			}
 
 			s.mu.Lock()
-			s.ptys = append(s.ptys, ptyRequest{Term: p.Term, Size: Size{Cols: int(p.Cols), Rows: int(p.Rows)}})
+			s.ptys = append(s.ptys, PtyRequest{Term: p.Term, Size: Size{Cols: int(p.Cols), Rows: int(p.Rows)}})
 			s.mu.Unlock()
 
 			_ = req.Reply(true, nil)
@@ -171,13 +186,16 @@ func (s *sshServer) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
 		case "window-change":
 			var w struct{ Cols, Rows, W, H uint32 }
 			if ssh.Unmarshal(req.Payload, &w) == nil {
-				s.resizes <- Size{Cols: int(w.Cols), Rows: int(w.Rows)}
+				select {
+				case s.Resizes <- Size{Cols: int(w.Cols), Rows: int(w.Rows)}:
+				default:
+				}
 			}
 
 		case "shell":
 			_ = req.Reply(true, nil)
 
-			go s.echoShell(ch)
+			go echoShell(ch)
 
 		case "exec":
 			var e struct{ Command string }
@@ -204,7 +222,7 @@ func exitStatus(ch ssh.Channel, code int) {
 	_ = ch.Close()
 }
 
-func (s *sshServer) echoShell(ch ssh.Channel) {
+func echoShell(ch ssh.Channel) {
 	sc := bufio.NewScanner(ch)
 
 	for sc.Scan() {
@@ -226,7 +244,7 @@ func (s *sshServer) echoShell(ch ssh.Channel) {
 }
 
 // exec runs the command the way sshd does: with the login shell's -c.
-func (s *sshServer) exec(ch ssh.Channel, command string) {
+func (s *Server) exec(ch ssh.Channel, command string) {
 	cmd := exec.Command(s.Shell, "-c", command)
 	cmd.Stdout = ch
 	cmd.Stderr = ch.Stderr()
@@ -259,27 +277,28 @@ func (s *sshServer) exec(ch ssh.Channel, command string) {
 	exitStatus(ch, code)
 }
 
-// output collects what Run writes, for a test to wait on.
-type output struct {
+// Output collects what a session writes, for a test to wait on.
+type Output struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
 }
 
-func (o *output) Write(p []byte) (int, error) {
+func (o *Output) Write(p []byte) (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
 	return o.buf.Write(p)
 }
 
-func (o *output) String() string {
+func (o *Output) String() string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
 	return o.buf.String()
 }
 
-func (o *output) waitFor(t *testing.T, s string) {
+// WaitFor fails the test unless the output contains s within 5 seconds.
+func (o *Output) WaitFor(t testing.TB, s string) {
 	t.Helper()
 
 	deadline := time.Now().Add(5 * time.Second)

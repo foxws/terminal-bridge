@@ -276,14 +276,28 @@ func (s *Session) idleFor() time.Duration {
 }
 
 // Run copies the session's output to out until the session ends, and closes
-// it. It ends after idle without input or output, after maxDuration in any case, and
-// when ctx is done: with Disconnected when its cause is ErrDisconnected, and
-// with Error otherwise.
+// it. It ends after idle without input or output, after maxDuration in any
+// case, and when ctx is done: with Disconnected when its cause is
+// ErrDisconnected, and with Error otherwise. Once it returns, it no longer
+// writes to out (unless a write is stuck for longer than a drain timeout), so
+// the caller's last message comes last.
 func (s *Session) Run(ctx context.Context, out io.Writer, idle, maxDuration time.Duration) Result {
-	defer func() { _ = s.Close() }()
+	copyDone := make(chan struct{})
+
+	defer func() {
+		_ = s.Close()
+
+		select {
+		case <-copyDone:
+		case <-time.After(drainTimeout):
+		}
+	}()
 
 	copied := make(chan error, 1)
-	go func() { copied <- s.copyOut(out) }()
+	go func() {
+		defer close(copyDone)
+		copied <- s.copyOut(out)
+	}()
 
 	waited := make(chan error, 1)
 	go func() { waited <- s.sess.Wait() }()
