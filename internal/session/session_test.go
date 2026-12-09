@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -167,18 +169,33 @@ func TestRunsCommand(t *testing.T) {
 		{"a missing command", []string{"/nonexistent/command"}, "", 127},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newFixture(t)
-			s := f.dial(DefaultSize, tt.command...)
+	// sshd runs the command with the user's login shell, which may be any of
+	// these. CI installs them all, so a missing one fails there.
+	for _, shell := range []string{"sh", "bash", "fish", "zsh"} {
+		t.Run(shell, func(t *testing.T) {
+			if _, err := exec.LookPath(shell); err != nil {
+				if os.Getenv("CI") != "" {
+					t.Fatalf("%s isn't installed", shell)
+				}
 
-			out := &output{}
-			r := wait(t, run(context.Background(), s, out, time.Minute, time.Minute))
+				t.Skipf("%s isn't installed", shell)
+			}
 
-			expect(t, r, Exited, ptr(tt.code))
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					f := newFixture(t)
+					f.server.Shell = shell
+					s := f.dial(DefaultSize, tt.command...)
 
-			if tt.output != "" && out.String() != tt.output {
-				t.Fatalf("output %q, want %q", out.String(), tt.output)
+					out := &output{}
+					r := wait(t, run(context.Background(), s, out, time.Minute, time.Minute))
+
+					expect(t, r, Exited, ptr(tt.code))
+
+					if tt.output != "" && out.String() != tt.output {
+						t.Fatalf("output %q, want %q", out.String(), tt.output)
+					}
+				})
 			}
 		})
 	}

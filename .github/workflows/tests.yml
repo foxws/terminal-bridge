@@ -39,5 +39,9 @@ jobs:
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
+      # The session tests run the command wrapper under each login shell they find.
+      - name: fish and zsh
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fish zsh
+
       - name: go test
         run: go test -race ./...
