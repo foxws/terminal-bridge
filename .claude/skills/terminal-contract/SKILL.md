@@ -9,6 +9,17 @@ Laravel ([foxws/laravel-terminal](https://github.com/foxws/laravel-terminal)) au
 
 The token and the callback are defined by laravel-terminal (`src/Terminal.php`, README "The bridge contract", tests in `tests/Feature`). Change the two together: a change to either side updates the other, its tests and this skill.
 
+## Where the bridge implements it
+
+| Part | Code | Tested by |
+|---|---|---|
+| The token, its claims and the `jti` once only | `internal/token` (`Verify`, `Seen`) | `testdata/laravel-terminal.token` |
+| Running a command, the PTY, the reasons and exit code | `internal/session` (`Dial`, `Command`, `Run`) | An SSH server in the test, with `sh`, `bash`, `fish` and `zsh` as the login shell |
+| The frames, the refusals before the upgrade | `internal/server` | |
+| The callback | `internal/callback` | |
+
+`testdata/laravel-terminal.token` isn't copied from laravel-terminal: its `IssueTicketTest` decodes the token rather than asserting a literal one. The fixture is built the way `Terminal::issue` builds a token (claim order, `JSON_UNESCAPED_SLASHES`, unpadded base64url, lower-case hex HMAC), with the test's secret and time, and signed with `openssl`. So a change on the Laravel side doesn't fail here yet. When laravel-terminal's test pins the ULID and user and asserts the exact token, copy it in.
+
 ## The token
 
 `GET /?token=TOKEN`, upgraded to a WebSocket. The token is:
